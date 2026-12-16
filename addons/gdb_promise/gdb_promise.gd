@@ -89,7 +89,11 @@ func _to_string() -> String:
 ## Without a callback the promise resolves with [code]null[/code].
 func _init(callback: Callable = func(resolve, _reject): resolve.call(null)) -> void:
 	GdbPromise._track_promise(self)
-	callback.bind(_resolve, _reject).call()
+	var promise_ref: WeakRef = weakref(self)
+	callback.call(
+		GdbPromise._settler(promise_ref, Status.RESOLVED),
+		GdbPromise._settler(promise_ref, Status.REJECTED),
+	)
 	_id_counter += 1
 
 
@@ -337,9 +341,12 @@ static func all(promises: Array) -> GdbPromise:
 			"is_settled": false,
 		}
 
-		state.results.resize(promises.size())
+		# Input callbacks capture the count, not the array. The array holds
+		# every input, so capturing it would keep the inputs alive.
+		var total := promises.size()
+		state.results.resize(total)
 
-		for i in range(promises.size()):
+		for i in range(total):
 			var promise = promises[i]
 			if promise._status == Status.REJECTED:
 				if not state.is_settled:
@@ -355,7 +362,7 @@ static func all(promises: Array) -> GdbPromise:
 						return
 					state.results[i] = value_
 					state.completed_count += 1
-					if state.completed_count == promises.size():
+					if state.completed_count == total:
 						state.is_settled = true
 						resolve_.call(state.results)
 				)
@@ -367,7 +374,7 @@ static func all(promises: Array) -> GdbPromise:
 					reject_.call(reason)
 				)
 
-		if state.completed_count == promises.size():
+		if state.completed_count == total:
 			resolve_.call(state.results)
 	)
 
@@ -413,18 +420,18 @@ static func race(promises: Array) -> GdbPromise:
 
 ## Returns a promise that resolves after [param duration] seconds.
 static func sleep(duration: float) -> GdbPromise:
-	return GdbPromise.new(func(resolve_, _reject):
-		await (Engine.get_main_loop() as SceneTree).create_timer(duration).timeout
-		resolve_.call()
+	return GdbPromise.new(func(resolve_: Callable, _reject: Callable) -> void:
+		var timer := (Engine.get_main_loop() as SceneTree).create_timer(duration)
+		timer.timeout.connect(resolve_, CONNECT_ONE_SHOT)
 	)
 
 
 ## Returns a promise that rejects with [param reason] after
 ## [param duration] seconds.
 static func timeout(duration: float, reason: Variant = ERR_TIMEOUT) -> GdbPromise:
-	return GdbPromise.new(func(_resolve, reject_):
-		await Engine.get_main_loop().root.get_tree().create_timer(duration).timeout
-		reject_.call(reason)
+	return GdbPromise.new(func(_resolve: Callable, reject_: Callable) -> void:
+		var timer := (Engine.get_main_loop() as SceneTree).create_timer(duration)
+		timer.timeout.connect(reject_.bind(reason), CONNECT_ONE_SHOT)
 	)
 
 
@@ -447,22 +454,27 @@ static func to_promise(thing: Variant) -> GdbPromise:
 
 ## Returns a promise that resolves with the first emission of
 ## [param success_signal] or rejects with the first emission of
-## [param failure_signal]. Both signals must emit exactly one argument.
+## [param failure_signal]. Each signal can emit zero or one argument. An
+## argumentless emission settles the promise with [code]null[/code]. Any
+## settlement, including a call to [method resolve] or [method reject],
+## disconnects the promise from both signals.
 static func from_signals(success_signal: Signal, failure_signal: Signal = Signal()) -> GdbPromise:
-	return GdbPromise.new(func(resolve_, reject_):
-		success_signal.connect(func(value_: Variant):
-			if not failure_signal.is_null() and failure_signal.is_connected(reject_):
-				failure_signal.disconnect(reject_)
-			resolve_.call(value_)
-		, CONNECT_ONE_SHOT)
-
-		if not failure_signal.is_null():
-			failure_signal.connect(func(reason: Variant):
-				if success_signal.is_connected(resolve_):
-					success_signal.disconnect(resolve_)
-				reject_.call(reason)
-			, CONNECT_ONE_SHOT)
+	var settlers: Array[Callable] = []
+	var promise := GdbPromise.new(func(resolve_: Callable, reject_: Callable) -> void:
+		settlers.append_array([resolve_, reject_])
 	)
+	var resolve_: Callable = settlers[0]
+	var reject_: Callable = settlers[1]
+
+	success_signal.connect(resolve_, CONNECT_ONE_SHOT)
+	if not failure_signal.is_null():
+		failure_signal.connect(reject_, CONNECT_ONE_SHOT)
+
+	promise.settled.connect(func(_state: Status, _value_or_reason: Variant) -> void:
+		GdbPromise._disconnect_if_connected(success_signal, resolve_)
+		GdbPromise._disconnect_if_connected(failure_signal, reject_)
+	, CONNECT_ONE_SHOT)
+	return promise
 
 
 static func _callable_to_promise(fn: Callable) -> GdbPromise:
@@ -477,6 +489,27 @@ static func _signal_to_promise(signal_: Signal) -> GdbPromise:
 		var signal_result = await signal_
 		resolve_.call(signal_result)
 	)
+
+
+# Executors receive these settlers instead of bound promise methods. A timer,
+# signal, callable or input promise can complete after an early settlement
+# released the promise. A bound method call then targets a freed object, which
+# traps Web release builds. The weak reference makes that late call do nothing
+# and does not keep the promise alive.
+static func _settler(promise_ref: WeakRef, status_: Status) -> Callable:
+	return func(value_or_reason: Variant = null) -> void:
+		var promise: GdbPromise = promise_ref.get_ref()
+		if promise == null:
+			return
+		if status_ == Status.RESOLVED:
+			GdbPromise._resolve_promise(promise, value_or_reason)
+		else:
+			GdbPromise._reject_promise(promise, value_or_reason)
+
+
+static func _disconnect_if_connected(signal_: Signal, callable: Callable) -> void:
+	if is_instance_valid(signal_.get_object()) and signal_.is_connected(callable):
+		signal_.disconnect(callable)
 
 
 static func _resolve_promise(promise: GdbPromise, value_: Variant) -> void:

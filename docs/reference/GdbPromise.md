@@ -156,4 +156,4 @@ Returns a promise for `thing`. A callable is called and the promise resolves wit
 
 ### `static func from_signals(success_signal: Signal, failure_signal: Signal = Signal()) -> GdbPromise`
 
-Returns a promise that resolves with the first emission of `success_signal` or rejects with the first emission of `failure_signal`. Both signals must emit exactly one argument.
+Returns a promise that resolves with the first emission of `success_signal` or rejects with the first emission of `failure_signal`. Each signal can emit zero or one argument. An argumentless emission settles the promise with `null`. Any settlement, including a call to `resolve` or `reject`, disconnects the promise from both signals.

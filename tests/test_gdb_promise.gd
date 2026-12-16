@@ -462,15 +462,14 @@ func test_from_signals_keeps_first_settlement() -> void:
 	assert_eq(promise.value, "value")
 
 
-func test_from_signals_argumentless_signal_errors_and_stays_pending() -> void:
+func test_from_signals_argumentless_signal_resolves_with_null() -> void:
 	var emitter := SignalEmitter.new()
 	var promise := GdbPromise.from_signals(emitter.no_arguments)
 
 	emitter.no_arguments.emit()
 
-	assert_engine_error_count(1)
-	assert_false(promise.is_settled)
-	promise.resolve()
+	assert_true(promise.is_resolved)
+	assert_null(promise.value)
 
 
 func test_sleep_resolves_and_timeout_rejects() -> void:
