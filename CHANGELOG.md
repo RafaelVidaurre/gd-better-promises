@@ -1,3 +1,9 @@
+## v0.2.1 (2026-12-16)
+
+### Fix
+
+- keep late completions away from released promises
+
 ## v0.2.0 (2026-09-05)
 
 ### BREAKING CHANGE
